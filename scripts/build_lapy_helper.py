@@ -180,6 +180,11 @@ def check_app(app, title):
 def build(title, output):
     fetch_lapy()
     fetch_sdk()
+    # The pinned public SDK stops at firmware 13.60. Add the ElNino firmware
+    # 14.00-14.42 kernel offsets and rebuild crt1.o so the Lapy payload can
+    # resolve kernel addresses on those firmwares. Idempotent.
+    import elnino_fw_patch
+    elnino_fw_patch.apply(SDK)
     fetch_ps5log()
     environment = os.environ.copy()
     environment.update(PS5_PAYLOAD_SDK=str(SDK), LOGGING_CLIENT=str(PS5LOG))

@@ -13,4 +13,7 @@ fi
 if [[ ! -f "$PS5_PAYLOAD_SDK/EVO_PACBREW_VERSION" ]]; then
     PACBREW_VERSION=v0.39 bash "$root/third_party/evo/scripts/install-pacbrew-image.sh"
 fi
+# The public SDK stops at firmware 13.60. Add ElNino firmware 14.00-14.42 kernel
+# offsets and rebuild crt1.o so payloads resolve kernel addresses there. Idempotent.
+python3 "$root/scripts/elnino_fw_patch.py" "$PS5_PAYLOAD_SDK"
 echo "SDK ready at $PS5_PAYLOAD_SDK. Run bash scripts/build_ps5.sh."
