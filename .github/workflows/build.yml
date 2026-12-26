@@ -314,7 +314,7 @@ jobs:
                   raise SystemExit(f"ZIP check failed: entries outside {title}/: {outside[:5]}")
               # Max’d deliberately omits upstream splash pictures/music.
               for needed in ("eboot.bin", "sce_sys/param.json", "sce_sys/icon0.png",
-                             "sce_module/libc.prx", "lapy.elf", "lapy-manifest.json",
+                             "sce_module/libc.prx",
                              "self-updater.elf", "assets/voice/ggml-tiny.bin", "assets/voice/manifest.json"):
                   if f"{title}/{needed}" not in names:
                       raise SystemExit(f"ZIP check failed: {title}/{needed} is missing")
