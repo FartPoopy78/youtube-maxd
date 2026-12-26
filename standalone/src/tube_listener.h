@@ -30,6 +30,10 @@ typedef struct {
  * console refuses to listen on 49152 and above). `notify` is called on the
  * listener's thread each time a request is queued. NULL on failure. */
 TubeListener *tube_listener_start(unsigned short port, void (*notify)(void *), void *opaque);
+/* After tube_listener_start() returns NULL: a short string naming the socket
+ * call that failed last and its errno (e.g. "bind failed errno=49"), for the
+ * log and the on-screen notice. "" before any failure. */
+const char *tube_listener_last_error(void);
 /* Closes every connection and joins the thread. */
 void tube_listener_stop(TubeListener *listener);
 unsigned short tube_listener_port(const TubeListener *listener);

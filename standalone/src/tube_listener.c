@@ -331,6 +331,15 @@ static void *listener_thread(void *opaque) {
   return NULL;
 }
 
+/* Why the last tube_listener_start() could not open a port: the socket call
+ * that failed and its errno. Set only on failure; read by the engine for the
+ * log and the on-screen notice. Written on the service thread only. */
+static char g_last_error[80];
+static void record_failure(const char *call) {
+  snprintf(g_last_error, sizeof g_last_error, "%s failed errno=%d", call, errno);
+}
+const char *tube_listener_last_error(void) { return g_last_error[0] ? g_last_error : "unknown"; }
+
 static int loopback_socket(int type, unsigned short port, struct sockaddr_in *bound) {
   struct sockaddr_in address;
   memset(&address, 0, sizeof address);
@@ -339,10 +348,11 @@ static int loopback_socket(int type, unsigned short port, struct sockaddr_in *bo
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   /* never any other interface */
   socklen_t size = sizeof address;
   int fd = socket(AF_INET, type, 0), one = 1;
-  if (fd < 0) return -1;
+  if (fd < 0) { record_failure("socket"); return -1; }
   if (type == SOCK_STREAM) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-  if (bind(fd, (struct sockaddr *)&address, sizeof address) || (type == SOCK_STREAM && listen(fd, 16)) ||
-      getsockname(fd, (struct sockaddr *)&address, &size)) { close(fd); return -1; }
+  if (bind(fd, (struct sockaddr *)&address, sizeof address)) { record_failure("bind"); close(fd); return -1; }
+  if (type == SOCK_STREAM && listen(fd, 16)) { record_failure("listen"); close(fd); return -1; }
+  if (getsockname(fd, (struct sockaddr *)&address, &size)) { record_failure("getsockname"); close(fd); return -1; }
   socket_nonblocking(fd);
   socket_quiet(fd);
   *bound = address;
@@ -351,7 +361,7 @@ static int loopback_socket(int type, unsigned short port, struct sockaddr_in *bo
 
 TubeListener *tube_listener_start(unsigned short port, void (*notify)(void *), void *opaque) {
   TubeListener *listener = calloc(1, sizeof *listener);
-  if (!listener) return NULL;
+  if (!listener) { snprintf(g_last_error, sizeof g_last_error, "out of memory"); return NULL; }
   struct sockaddr_in bound;
   listener->fd = listener->wake_fd = -1;
   if (port) listener->fd = loopback_socket(SOCK_STREAM, port, &bound);
@@ -378,6 +388,7 @@ TubeListener *tube_listener_start(unsigned short port, void (*notify)(void *), v
   int failed = pthread_create(&listener->thread, &attributes, listener_thread, listener);
   pthread_attr_destroy(&attributes);
   if (!failed) return listener;
+  snprintf(g_last_error, sizeof g_last_error, "pthread_create failed rc=%d", failed);
   pthread_mutex_destroy(&listener->lock);
 failed:
   if (listener->fd >= 0) close(listener->fd);

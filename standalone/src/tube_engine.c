@@ -619,8 +619,14 @@ static void *service_thread(void *opaque) {
   Engine *engine = &service.engine;
   const char *failure = engine_open(engine, &service.options, service_settings, NULL);
   /* The listener starts last: no request can arrive before the engine can answer. */
-  if (!failure && !(engine->listener = tube_listener_start(service.port, wake_engine, engine)))
-    failure = "No port on 127.0.0.1 could be opened.";
+  if (!failure && !(engine->listener = tube_listener_start(service.port, wake_engine, engine))) {
+    static char port_error[128];
+    /* Carry the failing socket call + errno so the cause is visible on the
+     * console (klog / console.log) and in the UI notice, not just "no port". */
+    snprintf(port_error, sizeof port_error, "No port on 127.0.0.1 could be opened (%s).",
+             tube_listener_last_error());
+    failure = port_error;
+  }
   if (!failure) {
     service.port = tube_listener_port(engine->listener);
     /* The bundle read the origin while loading; hand over the real one now. */
