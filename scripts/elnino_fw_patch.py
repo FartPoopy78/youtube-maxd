@@ -3,32 +3,38 @@
 # pinned PS5 Payload SDK before the Lapy helper and app are linked.
 # Copyright (C) 2026 BlackBearReloaded
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Inject the firmware 14.x kernel-offset case into an SDK's crt/kernel.c.
+"""Give an SDK the firmware 14.x per-firmware address table it is missing.
 
-The pinned public SDK (v0.42) resolves KERNEL_ADDRESS_* per firmware in
-crt/kernel.c and returns -ENOSYS for anything past 13.60. On ElNino firmware
-(14.00-14.42) the Lapy elevation payload then gets no kernel read/write, so
-/data elevation fails and the app refuses to start. ps5-payload-dev/sdk master
-adds one shared case block for 14.00/14.10/14.20/14.22/14.23/14.40/14.42; the
-offset values below are copied verbatim from it
-(commit dfcd88c, "Added 14.42 Support").
+The pinned public SDK (v0.42) only knows firmware offsets up to 13.60 in
+crt/kernel.c; past that it returns -ENOSYS, so the Lapy filesystem helper cannot
+run on ElNino firmware (14.00-14.42) and the app stops at startup. Upstream
+master adds one shared case block for 14.00/14.10/14.20/14.22/14.23/14.40/14.42;
+the values below are copied verbatim from it (commit dfcd88c).
 
-This edit is applied to the SDK checkout at build time rather than repinning the
-SDK archive, so every existing archive pin and SHA-256 in the source
-distribution is unchanged. crt/kernel.c is compiled into crt1.o (which embeds
-kernel.o), so the SDK's crt is rebuilt and reinstalled into target/lib after the
-edit. The step is idempotent: a kernel.c that already carries the 14.x case is
-left untouched.
+The SDK ships in two layouts:
+  * source tree  - crt/kernel.c is present: patch it and rebuild crt1.o in place.
+  * prebuilt zip - only target/lib/crt1.o is present (no crt source): fetch the
+    matching SDK source, patch its kernel.c, build crt1.o, and overwrite the
+    prebuilt object.
+Either way the SDK archive pins/SHA-256s in the source distribution are
+unchanged; this runs against the installed SDK at build time and is idempotent.
 """
 
 import argparse
+import hashlib
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
+import urllib.request
 from pathlib import Path
 
-# The anchor is the one-and-only switch default in crt/kernel.c; the 14.x block
-# is inserted immediately before it. Keep the trailing newline layout identical
-# to the surrounding cases so the file still compiles with -Werror.
+# Pinned SDK source, matching runtime-sources/SOURCES.json ("PS5-Payload-SDK").
+SDK_SRC_VERSION = "v0.42"
+SDK_SRC_URL = f"https://github.com/ps5-payload-dev/sdk/archive/refs/tags/{SDK_SRC_VERSION}.tar.gz"
+SDK_SRC_SHA256 = "83bd06b5ca578b1d8bdeb1f4e9dcfe798a19a6f9fd31abc24801ea8859e113e0"
+
 ANCHOR = "  default:\n    return -ENOSYS;"
 
 FW14_BLOCK = """  case 0x14000000:
@@ -49,61 +55,105 @@ FW14_BLOCK = """  case 0x14000000:
 
 """
 
-# Proof the SDK we are patching is the one these offsets were taken against: it
-# must carry the 13.60 case and must not already stop earlier than expected.
 REQUIRED_13_60 = "case 0x13600000:"
 
 
 def patch_kernel_source(kernel_c: Path) -> bool:
-    """Add the 14.x case to crt/kernel.c. Returns True if the file was changed."""
+    """Add the 14.x case to a crt/kernel.c. Returns True if it was changed."""
     text = kernel_c.read_text()
     if "case 0x14000000:" in text:
         return False
     if REQUIRED_13_60 not in text:
         raise RuntimeError(
-            f"{kernel_c}: no firmware 13.60 case; this is not the expected SDK, "
-            "refusing to guess 14.x offsets")
+            f"{kernel_c}: no firmware 13.60 case; unexpected SDK, refusing to guess 14.x offsets")
     if text.count(ANCHOR) != 1:
         raise RuntimeError(
-            f"{kernel_c}: expected exactly one switch default to anchor on, "
-            f"found {text.count(ANCHOR)}")
+            f"{kernel_c}: expected one switch default to anchor on, found {text.count(ANCHOR)}")
     kernel_c.write_text(text.replace(ANCHOR, FW14_BLOCK + ANCHOR, 1))
     return True
 
 
-def rebuild_crt(sdk: Path) -> None:
-    """Rebuild crt1.o from the patched source and reinstall it into target/lib.
+def _make_crt(crt_dir: Path) -> Path:
+    """Build crt1.o in crt_dir using the SDK's own crt Makefile. Returns its path."""
+    subprocess.run(["make", "-C", str(crt_dir), "clean"], check=True)
+    subprocess.run(["make", "-C", str(crt_dir), "crt1.o"], check=True)
+    crt1 = crt_dir / "crt1.o"
+    if not crt1.is_file():
+        raise RuntimeError(f"crt build did not produce {crt1}")
+    return crt1
 
-    Uses the SDK's own crt Makefile and toolchain; runs on the Linux/WSL build
-    host where clang/llvm are present.
-    """
-    crt = sdk / "crt"
-    subprocess.run(["make", "-C", str(crt), "clean"], check=True)
-    subprocess.run(["make", "-C", str(crt), "install", f"DESTDIR={sdk}"], check=True)
+
+def _rebuild_in_place(sdk: Path) -> None:
+    """Rebuild and reinstall crt1.o from the SDK's own crt source tree."""
+    crt1 = _make_crt(sdk / "crt")
+    lib = sdk / "target" / "lib"
+    lib.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(crt1, lib / "crt1.o")
 
 
-def apply(sdk: Path, rebuild: bool = True) -> bool:
+def _download(url: str, dest: Path, expected_sha: str) -> None:
+    request = urllib.request.Request(url, headers={"User-Agent": "youtube-maxd-build"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        data = response.read()
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected_sha:
+        raise RuntimeError(f"{url}: SHA-256 {actual}, expected {expected_sha}")
+    dest.write_bytes(data)
+
+
+def _build_from_source(sdk: Path) -> None:
+    """Prebuilt SDK: fetch source, patch kernel.c, build crt1.o, overwrite the object."""
+    lib = sdk / "target" / "lib"
+    crt1_dest = lib / "crt1.o"
+    if not crt1_dest.is_file():
+        raise RuntimeError(f"{crt1_dest} not found; {sdk} is not a PS5 Payload SDK root")
+    with tempfile.TemporaryDirectory(prefix="elnino-sdk-src-") as tmp:
+        tmp = Path(tmp)
+        tarball = tmp / "sdk-src.tar.gz"
+        _download(SDK_SRC_URL, tarball, SDK_SRC_SHA256)
+        with tarfile.open(tarball) as archive:
+            archive.extractall(tmp, filter="data")
+        roots = [p for p in tmp.glob("sdk-*") if (p / "crt" / "kernel.c").is_file()]
+        if not roots:
+            raise RuntimeError("SDK source tarball has no crt/kernel.c")
+        src = roots[0]
+        if not patch_kernel_source(src / "crt" / "kernel.c"):
+            raise RuntimeError("SDK source already carried 14.x offsets unexpectedly")
+        crt1 = _make_crt(src / "crt")
+        shutil.copy2(crt1, crt1_dest)
+
+
+def apply(sdk, rebuild: bool = True) -> bool:
     sdk = Path(sdk)
     kernel_c = sdk / "crt" / "kernel.c"
-    if not kernel_c.is_file():
-        raise RuntimeError(f"{kernel_c} not found; is {sdk} a PS5 Payload SDK root?")
-    changed = patch_kernel_source(kernel_c)
-    if not changed:
-        verb = "already carries 14.x offsets"
-    elif rebuild:
-        rebuild_crt(sdk)
-        verb = "patched kernel.c and rebuilt crt1.o"
+    stamp = sdk / "target" / "lib" / ".elnino14x"
+    if stamp.is_file():
+        print(f"ElNino 14.00-14.42 offsets: {sdk} already carries 14.x offsets")
+        return False
+    if kernel_c.is_file():
+        changed = patch_kernel_source(kernel_c)
+        if changed and rebuild:
+            _rebuild_in_place(sdk)
+        where = "patched kernel.c and rebuilt crt1.o" if (changed and rebuild) \
+            else "patched kernel.c (crt not rebuilt)" if changed \
+            else "already carries 14.x offsets"
     else:
-        verb = "patched kernel.c (crt not rebuilt)"
-    print(f"ElNino 14.00-14.42 offsets: {sdk} {verb}")
-    return changed
+        if not rebuild:
+            print(f"ElNino 14.00-14.42 offsets: {sdk} prebuilt SDK; --no-rebuild, nothing done")
+            return False
+        _build_from_source(sdk)
+        where = "prebuilt SDK: rebuilt crt1.o from patched source"
+    if rebuild and (stamp.parent.is_dir()):
+        stamp.write_text("elnino 14.00-14.42\n")
+    print(f"ElNino 14.00-14.42 offsets: {sdk} {where}")
+    return True
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sdk", type=Path, help="PS5 Payload SDK root (contains crt/kernel.c)")
+    parser.add_argument("sdk", type=Path, help="PS5 Payload SDK root")
     parser.add_argument("--no-rebuild", action="store_true",
-                        help="edit the source only; do not rebuild/reinstall crt1.o")
+                        help="edit source only; do not build/overwrite crt1.o")
     args = parser.parse_args()
     apply(args.sdk, rebuild=not args.no_rebuild)
     return 0
