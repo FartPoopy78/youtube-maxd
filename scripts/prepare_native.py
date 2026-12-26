@@ -141,19 +141,12 @@ def main():
     # objects no longer in the Makefile. Remove only the replaced implementation.
     for suffix in (".o", ".d"):
         (WORK / player / ("src/evo_jailbreak" + suffix)).unlink(missing_ok=True)
-    replace(player + "Makefile", "CORE_SRCS := \\\n", "CORE_SRCS := \\\n    src/elevation/elevation.cpp \\\n    src/elevation/tube_jailbreak.cpp \\\n")
+    replace(player + "Makefile", "CORE_SRCS := \\\n", "CORE_SRCS := \\\n    src/elevation/tube_jailbreak.cpp \\\n")
     replace(player + "core/src/Application.cpp", '#include "evo/screens/ProviderHostScreen.hpp"', '#include "evo/screens/ProviderHostScreen.hpp"\n#include "tube_provider.h"')
-    replace(player + "core/src/Application.cpp", "    evo_jailbreak_self();", '''    if (!evo_jailbreak_self()) {
-        evo_bt("ProsperoTube requires writable /data/youtube-maxd; startup stopped");
-#if defined(EVO_APP_MODULE)
-        evo_bt_req notice{};
-        std::snprintf(notice.msg, sizeof notice.msg,
-                      "ProsperoTube could not access its data folder. Start your jailbreak's ELF loader or Lapy service, then reopen ProsperoTube.");
-        const int notified = sceKernelSendNotificationRequest(0, &notice, sizeof notice, 0);
-        evo_bt("Storage access notice: rc=%#x", static_cast<unsigned>(notified));
-#endif
-        return false;
-    }''')
+    # Elevation is non-fatal: EVO's evo_jailbreak_self() asks the resident
+    # enabler (nexHEN/etaHEN) once at boot, and evo_jailbreak_poll() on the
+    # render loop keeps retrying until the sandbox opens, so a lost boot race
+    # recovers instead of stopping startup. Left as the upstream call.
     from startup_overlay import apply as apply_startup_overlay
     apply_startup_overlay(WORK, replace, player)
     replace(player + "core/src/Application.cpp", 'std::snprintf(path, sizeof(path), "/mnt/usb0/evo_shot_%03d.bmp", slot);',
@@ -315,11 +308,8 @@ if not any(i.get("intentType") == "launchActivity" for i in intents):
     dirty = subprocess.run(["git", "-C", str(ROOT), "diff", "--ignore-submodules=all", "--quiet", "HEAD"], check=False).returncode
     fingerprint = "youtube-maxd-" + revision + ("-dirty" if dirty else "")
     replace("scripts/package-app.sh", 'BUILD_SHA="$(git -C "${EVO}" rev-parse --short=8 HEAD 2>/dev/null || echo unknown)"\n    git -C "${EVO}" diff --quiet -- "${EVO}" 2>/dev/null || BUILD_SHA="${BUILD_SHA}-dirty"', f'BUILD_SHA="{fingerprint}"')
-    # Include helpers and notices before PFS and ZIP creation.
-    replace("scripts/package-app.sh", 'begin "inspecting signed containers"', '''cp "${REPO_ROOT}/prosperotube-lapy/lapy.elf" "${APPDIR}/lapy.elf"
-cp "${REPO_ROOT}/prosperotube-lapy/lapy-manifest.json" "${APPDIR}/lapy-manifest.json"
-cp "${REPO_ROOT}/prosperotube-lapy/Lapy-MIT.txt" "${APPDIR}/assets/prosperotube-notices/Lapy-MIT.txt"
-begin "inspecting signed containers"''')
+    # Lapy is no longer bundled: elevation now uses the resident enabler
+    # (nexHEN/etaHEN) via EVO's file-drop client, so no lapy.elf ships.
     # Direct diagnostic/data paths must be independent too, including upstream
     # code reached by inherited settings and caption tools.
     for file in (WORK / player).rglob("*"):

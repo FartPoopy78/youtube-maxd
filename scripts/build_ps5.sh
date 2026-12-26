@@ -68,8 +68,8 @@ if [[ "${TUBE_EMBEDDED_SERVICE}" == 1 ]]; then
     python3 "${root}/scripts/build_local_voice.py" --ps5
 fi
 work="$(python3 "${root}/scripts/prepare_native.py")"
-# The exact-title upstream Lapy helper, built and verified as ProsperoEden does it.
-python3 "${root}/scripts/build_lapy_helper.py" PPSA99991 "${work}/prosperotube-lapy"
+# Elevation is delegated to the resident enabler (nexHEN/etaHEN) on the console
+# via EVO's file-drop client, so no Lapy helper is built or bundled.
 if [[ "${TUBE_EMBEDDED_SERVICE}" == 1 ]]; then
     make -C "${root}/native/update/helper" OUTPUT="${work}/prosperotube-update/self-updater.elf"
 fi
@@ -114,7 +114,6 @@ for symbol in ff_hevc_decoder ff_hevc_mp4toannexb_bsf; do
     }
 done
 bash "${work}/scripts/package-app.sh" --zip "$@"
-python3 "${root}/scripts/build_lapy_helper.py" PPSA99991 --check-app "${work}/output/app/PPSA99991"
 python3 "${root}/scripts/zip_open_modes.py" "${work}/output/app/PPSA99991.zip"
 destination="${PROSPEROTUBE_PS5_DIST:-${root}/dist}"
 mkdir -p "${destination}"
