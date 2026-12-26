@@ -21,10 +21,13 @@ assert "evo_vdec_preload();" in initialize and "evo_vdec_probe();" not in initia
 assert hardware.index("evo_keyboard_ime_probe();") < hardware.index("evo_jailbreak_self()")
 assert hardware.index("evo_webui_preload();") < hardware.index("evo_jailbreak_self()")
 assert hardware.index("evo_jailbreak_self()") < hardware.index("evo_agc_runtime_init(") < hardware.index("evo_vdec_probe();")
-assert "startup stopped" in hardware
-storage_failure = hardware[hardware.index("    if (!evo_jailbreak_self()) {"):hardware.index("    evo_boot_log_flush();", hardware.index("    if (!evo_jailbreak_self()) {"))]
-assert storage_failure.index("sceKernelSendNotificationRequest") < storage_failure.index("return false;")
-assert "Start your jailbreak's ELF loader or Lapy service" in storage_failure
+# Elevation is non-fatal now: the app asks the resident enabler (nexHEN/etaHEN)
+# once at boot through evo_jailbreak_self() and keeps retrying on the render
+# loop (evo_jailbreak_poll), so a lost boot race recovers instead of stopping
+# startup. There is no blocking data-folder notice on this path.
+assert "    evo_jailbreak_self();" in hardware
+assert "if (!evo_jailbreak_self())" not in hardware
+assert "startup stopped" not in hardware
 # ProsperoEden's tools/check-elevation-startup.py: upstream Lapy accepts only a
 # single-threaded target, so nothing ahead of the request may start a thread.
 before_lapy = hardware[:hardware.index("evo_jailbreak_self()")]
